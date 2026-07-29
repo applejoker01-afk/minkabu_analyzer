@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>みんかぶ 買い上位100銘柄 アナリストコンセンサス</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="container">
+<h1>みんかぶポートフォリオ 買い上位100銘柄｜アナリストコンセンサス</h1>
+<div class="stat-row">
+  <div class="stat"><div class="stat-lbl">強気買い銘柄数</div><div class="stat-val" id="cS">-</div></div>
+  <div class="stat"><div class="stat-lbl">買い銘柄数</div><div class="stat-val" id="cB">-</div></div>
+  <div class="stat"><div class="stat-lbl">中立・売り・カバレッジなし</div><div class="stat-val" id="cN">-</div></div>
+  <div class="stat"><div class="stat-lbl">表示中</div><div class="stat-val" id="cV">-</div></div>
+</div>
+<div class="filter-row">
+  <button class="filter-btn active" onclick="setF('all',this)">全100銘柄</button>
+  <button class="filter-btn" onclick="setF('strong',this)">強気買いのみ</button>
+  <button class="filter-btn" onclick="setF('buy',this)">買い以上</button>
+  <input class="search-box" type="text" placeholder="銘柄名 / コードで絞込み" id="searchBox">
+</div>
+<div class="cnt-lbl" id="cntLbl"></div>
+<div class="tbl-wrap">
+<table>
+<thead><tr>
+  <th></th><th>会社名 / コード</th>
+  <th class="num">現在株価</th>
+  <th class="num">目標株価</th>
+  <th>強気買い比率</th>
+  <th style="text-align:center">判断</th>
+</tr></thead>
+<tbody id="tb"></tbody>
+</table>
+</div>
+<p class="note">※ みんかぶポートフォリオ買い上位100銘柄（2025年11月30日取得）のアナリストコンセンサス。データは2026年3〜4月時点のみんかぶ掲載値。現在株価はみんかぶ掲載の参考値（最新値とは異なる場合があります）。「-」はアナリストカバレッジなし・データ未取得を示す。</p>
+</div>
+
+<script src="script.js"></script>
+</body>
+</html>

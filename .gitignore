@@ -1,0 +1,24 @@
+# 機密情報（絶対にコミットしない）
+.env
+chrome_profile/
+
+# Python
+__pycache__/
+*.pyc
+
+# データキャッシュ・生成レポート（再生成可能なので追跡しない）
+data_cache/
+*.log
+minkabu_analysis_report.xlsx
+minkabu_analysis_report.csv
+minkabu_filtered_report.xlsx
+minkabu_filtered_report.csv
+jp_prime_all_report.xlsx
+jp_prime_filtered_report.xlsx
+sp500_all_report.xlsx
+sp500_filtered_report.xlsx
+ai_analysis_report.txt
+
+# その他
+minkabu_ai_complete.zip
+*.bak
