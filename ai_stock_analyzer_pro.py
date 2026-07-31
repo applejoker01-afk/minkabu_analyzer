@@ -99,7 +99,7 @@ df = load_data(report_mtime)
 if df.empty:
     st.warning("⚠️ データファイル `minkabu_analysis_report.xlsx` が読み込めません。[Data Manager] タブからデータ更新を行ってください。")
 
-tab1, tab2, tab3, tab4 = st.tabs(["📊 Data Manager", "🔍 Single Analysis", "📈 Batch Analysis", "📋 Stock List"])
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 Data Manager", "🔍 Single Analysis", "📈 Batch Analysis", "📋 Stock List", "🏆 最高評価銘柄"])
 
 # ==================== TAB 1: Data Manager ====================
 with tab1:
@@ -338,6 +338,35 @@ with tab4:
         )
 
         st.caption(f"Showing {len(display_df)} / {len(df)} stocks")
+    else:
+        st.warning("データが読み込まれていません。[Data Manager] タブでユニバースを選択して更新してください。")
+
+# ==================== TAB 5: 最高評価銘柄 ====================
+with tab5:
+    st.header("🏆 最高評価銘柄（複合スコア最上位）")
+
+    if not df.empty and "複合スコア" in df.columns:
+        # 配点ロジック上の理論上限(core/composite_score.py)は6点だが、実際にその日届く最高点は
+        # 相場状況次第で変わる(バックテスト勝率3点満点のパターンが出るかどうかに依存するため)。
+        # 固定の閾値ではなく「その日の実績最高スコア」を動的に基準にする。
+        max_score = int(df["複合スコア"].max())
+        top_df = df[df["複合スコア"] == max_score].sort_values("ROE(%)", ascending=False)
+
+        st.info(f"本日の実績最高スコア: **{max_score}点**（理論上限6点） / 該当銘柄 **{len(top_df)}件**")
+
+        st.dataframe(
+            top_df[["銘柄コード", "銘柄名", "現在値(円)", "ROE(%)", "PBR(倍)", "【極致的シグナル】", "星評価", "スコア内訳"]],
+            use_container_width=True,
+            height=700,
+            column_config={
+                "銘柄コード": st.column_config.TextColumn(width="small"),
+                "銘柄名": st.column_config.TextColumn(width="medium"),
+                "現在値(円)": st.column_config.NumberColumn(format="¥%.0f"),
+                "ROE(%)": st.column_config.NumberColumn(format="%.2f%%"),
+                "PBR(倍)": st.column_config.NumberColumn(format="%.2f倍"),
+                "スコア内訳": st.column_config.TextColumn(width="large"),
+            },
+        )
     else:
         st.warning("データが読み込まれていません。[Data Manager] タブでユニバースを選択して更新してください。")
 
