@@ -40,6 +40,12 @@ HORIZONS = (5, 10, 20, 40, 60)  # 検証する保有営業日数
 # 目安: 5営業日=スイング(~1週間) / 10・20営業日=中期(2週間~1ヶ月) / 40・60営業日=長期(2~3ヶ月)
 HORIZON_LABELS = {5: "スイング(1週間)", 10: "中期(2週間)", 20: "中期(1ヶ月)", 40: "長期(2ヶ月)", 60: "長期(3ヶ月)"}
 
+# 往復取引コストの想定(%)。主要ネット証券の手数料(片道0.055〜0.1%程度)に加え、
+# スプレッド・スリッページの影響も含めた保守的な概算として往復0.25%とする。
+# これを引かないと「勝率56%・平均+2%」のような見かけ上のエッジが、
+# 実際に売買した場合も残るのか判断できない。
+ROUND_TRIP_COST_PCT = 0.25
+
 # シグナル名 -> 弱気(下落を当てれば勝ち)かどうか
 SIGNAL_DIRECTION = {
     "決算前利益確定(材料出尽くし警戒)": "bearish",
@@ -259,10 +265,18 @@ def aggregate_stats(all_signal_events: pd.DataFrame) -> Dict[str, Dict]:
             if valid.empty:
                 continue
             wins = (valid > 0).sum() if direction == "bullish" else (valid < 0).sum()
+
+            # 往復コスト控除後(net)の指標。方向をトレード損益の符号に揃えてからコストを引く。
+            trade_return = valid if direction == "bullish" else -valid
+            net_return = trade_return - ROUND_TRIP_COST_PCT
+            wins_net = (net_return > 0).sum()
+
             result[str(h)] = {
                 "n": int(len(valid)),
                 "win_rate_pct": round(float(wins / len(valid) * 100), 1),
                 "avg_return_pct": round(float(valid.mean()), 2),
+                "win_rate_pct_net": round(float(wins_net / len(valid) * 100), 1),
+                "avg_return_pct_net": round(float(net_return.mean()), 2),
             }
         return result
 
@@ -356,4 +370,7 @@ def annotate_signal(extreme_signal: str, primary_horizon: int = 10) -> str:
     if not h:
         return f"{extreme_signal} [未検証]"
 
-    return f"{extreme_signal} [検証:{primary_horizon}日後勝率{h['win_rate_pct']}%(n={h['n']})]"
+    net_part = ""
+    if "win_rate_pct_net" in h:
+        net_part = f"・コスト後勝率{h['win_rate_pct_net']}%・コスト後平均{h['avg_return_pct_net']:+.2f}%"
+    return f"{extreme_signal} [検証:{primary_horizon}日後勝率{h['win_rate_pct']}%(n={h['n']}){net_part}]"

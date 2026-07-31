@@ -32,8 +32,13 @@ from core.signal_backtest import _compute_technical_flags
 DATA_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data_cache")
 EXIT_STATS_PATH = os.path.join(DATA_CACHE_DIR, "exit_backtest_stats.json")
 
-MAX_HOLDING_DAYS = 60
-EXIT_RULES = ["atr_fixed", "trailing_atr", "ma_dead_cross", "time_limit_20d"]
+MAX_HOLDING_DAYS = 250  # 約1年。25日線/75日線デッドクロス(ma25_75_dead_cross)が
+# 育つ余地を確保するため、以前の60営業日(3ヶ月)上限から延長した。
+EXIT_RULES = ["atr_fixed", "trailing_atr", "ma_dead_cross", "ma25_75_dead_cross", "time_limit_20d"]
+
+# core/signal_backtest.py と同じ想定(往復0.25%: 手数料+スプレッド+スリッページの概算)。
+# exitルールごとの実現リターンにも同様に効いてくるため、ここでも同じ値を使う。
+ROUND_TRIP_COST_PCT = 0.25
 
 # 検証対象のエントリーシグナル(いずれもバックテスト済みで現在generate_report.pyが実際に発火させているもの)
 ENTRY_SIGNALS = [
@@ -55,12 +60,14 @@ def _compute_atr(hist: pd.DataFrame, period: int = 14) -> pd.Series:
 
 
 def _simulate_trade(close: pd.Series, ma5: pd.Series, ma25: pd.Series, atr: pd.Series,
-                     entry_idx: int, exit_rule: str) -> Optional[Dict]:
+                     entry_idx: int, exit_rule: str, ma75: Optional[pd.Series] = None) -> Optional[Dict]:
     entry_price = close.iloc[entry_idx]
     entry_atr = atr.iloc[entry_idx]
     if pd.isna(entry_price) or entry_price == 0:
         return None
     if exit_rule in ("atr_fixed", "trailing_atr") and (pd.isna(entry_atr) or entry_atr <= 0):
+        return None
+    if exit_rule == "ma25_75_dead_cross" and (ma75 is None or pd.isna(ma75.iloc[entry_idx])):
         return None
 
     stop = entry_price - entry_atr * 1.0 if not pd.isna(entry_atr) else None
@@ -89,6 +96,14 @@ def _simulate_trade(close: pd.Series, ma5: pd.Series, ma25: pd.Series, atr: pd.S
             m5, m25 = ma5.iloc[idx], ma25.iloc[idx]
             if not pd.isna(m5) and not pd.isna(m25) and m5 < m25:
                 return {"return_pct": (price - entry_price) / entry_price * 100, "days_held": offset, "reason": "ma_dead_cross"}
+        elif exit_rule == "ma25_75_dead_cross":
+            # 中期トレンド追随: 5日/25日より反応を鈍くし、25日線が75日線を下回るまで
+            # (=中期上昇トレンド自体が終わるまで)引っ張る長期保有版。
+            if ma75 is None:
+                return None
+            m25, m75 = ma25.iloc[idx], ma75.iloc[idx]
+            if not pd.isna(m25) and not pd.isna(m75) and m25 < m75:
+                return {"return_pct": (price - entry_price) / entry_price * 100, "days_held": offset, "reason": "ma25_75_dead_cross"}
         elif exit_rule == "time_limit_20d":
             if offset >= 20:
                 return {"return_pct": (price - entry_price) / entry_price * 100, "days_held": offset, "reason": "time_limit_20d"}
@@ -112,6 +127,7 @@ def backtest_ticker_exits(ticker: str, period: str = "3y") -> pd.DataFrame:
     close = flags["close"]
     ma5 = close.rolling(5).mean()
     ma25 = close.rolling(25).mean()
+    ma75 = close.rolling(75).mean()
     atr = _compute_atr(hist)
 
     # 押し目買いはflags["signal"]、モメンタム継続系はflags["momentum_signal"]に入っている
@@ -128,7 +144,7 @@ def backtest_ticker_exits(ticker: str, period: str = "3y") -> pd.DataFrame:
     for day, signal_name in entry_days:
         entry_idx = flags.index.get_loc(day)
         for exit_rule in EXIT_RULES:
-            result = _simulate_trade(close, ma5, ma25, atr, entry_idx, exit_rule)
+            result = _simulate_trade(close, ma5, ma25, atr, entry_idx, exit_rule, ma75=ma75)
             if result is None:
                 continue
             rows.append({
@@ -171,6 +187,14 @@ def aggregate_exit_stats(events: pd.DataFrame) -> Dict[str, Dict]:
         gross_loss = abs(losses.sum())
         profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (999.0 if gross_profit > 0 else 0.0)
 
+        # 往復コスト控除後(net)。1トレードごとに一律コストを引いてから勝敗・PFを再計算する。
+        net_returns = returns - ROUND_TRIP_COST_PCT
+        net_wins = net_returns[net_returns > 0]
+        net_losses = net_returns[net_returns <= 0]
+        net_gross_profit = net_wins.sum()
+        net_gross_loss = abs(net_losses.sum())
+        net_profit_factor = (net_gross_profit / net_gross_loss) if net_gross_loss > 0 else (999.0 if net_gross_profit > 0 else 0.0)
+
         stats.setdefault(signal_name, {})[exit_rule] = {
             "n": int(len(group)),
             "win_rate_pct": round(float((returns > 0).mean() * 100), 1),
@@ -178,6 +202,9 @@ def aggregate_exit_stats(events: pd.DataFrame) -> Dict[str, Dict]:
             "profit_factor": round(float(profit_factor), 2),
             "avg_days_held": round(float(group["days_held"].mean()), 1),
             "expectancy_pct": round(float(returns.mean()), 2),  # 1トレードあたりの期待リターン(%)
+            "win_rate_pct_net": round(float((net_returns > 0).mean() * 100), 1),
+            "avg_return_pct_net": round(float(net_returns.mean()), 2),
+            "profit_factor_net": round(float(net_profit_factor), 2),
         }
 
     return stats
@@ -206,21 +233,26 @@ def load_exit_stats() -> Optional[Dict]:
         return None
 
 
-# シグナル別の推奨exitルール(100銘柄×3年のバックテストで最もプロフィットファクターが良かったもの)。
-# 押し目買いは移動平均デッドクロスだと即決済されすぎて機能しなかったため20営業日固定を採用、
-# モメンタム継続系4種は移動平均デッドクロスまでトレンドを追う方が勝ち以上に平均リターンが伸びた。
+# シグナル別の推奨exitルール(150銘柄×3年のバックテストで最もプロフィットファクターが良かったもの)。
+# 押し目買いは移動平均デッドクロス系だと即決済されすぎて機能しなかったため20営業日固定を採用。
+# モメンタム継続系4種は、2026-08-01の再検証で25日線/75日線デッドクロス(中期トレンドが
+# 終わるまで保有)が5日/25日デッドクロスを大きく上回ることが判明した
+# (例: 25日線上方乖離のコスト後PFが1.62→3.57、平均リターンが+1.87%→+8.35%に改善、
+# 平均保有日数は24日→68日に伸びる)。「頻繁に手仕舞わず、中期トレンドが続く限り持ち続ける」
+# 方が短期の5日/25日クロスより明確に優位。
 RECOMMENDED_EXIT_RULE = {
     "押し目買い(日経7万シナリオ)": "time_limit_20d",
-    "モメンタム継続(材料出尽くしでも上昇)": "ma_dead_cross",
-    "モメンタム継続(25日線上方乖離)": "ma_dead_cross",
-    "モメンタム継続(高値圏陽線基調)": "ma_dead_cross",
-    "モメンタム継続(過熱+高値圏陽線基調)": "ma_dead_cross",
+    "モメンタム継続(材料出尽くしでも上昇)": "ma25_75_dead_cross",
+    "モメンタム継続(25日線上方乖離)": "ma25_75_dead_cross",
+    "モメンタム継続(高値圏陽線基調)": "ma25_75_dead_cross",
+    "モメンタム継続(過熱+高値圏陽線基調)": "ma25_75_dead_cross",
 }
 
 EXIT_RULE_LABELS = {
     "atr_fixed": "ATR固定(損切りATR×1/利確ATR×1.5)",
     "trailing_atr": "トレーリングATR(最高値からATR×1下で決済)",
     "ma_dead_cross": "5日線が25日線を下回ったら手仕舞い",
+    "ma25_75_dead_cross": "25日線が75日線を下回るまで保有(長期トレンドフォロー)",
     "time_limit_20d": "20営業日経過で機械的に決済",
 }
 
@@ -249,8 +281,11 @@ def recommend_exit_text(extreme_signal: str, market_downtrend_regime: Optional[b
     if not entry:
         return f"{EXIT_RULE_LABELS.get(rule, rule)} [exitバックテスト未実施]"
 
+    net_part = ""
+    if "profit_factor_net" in entry:
+        net_part = f"・コスト後PF{entry['profit_factor_net']}・コスト後平均{entry['avg_return_pct_net']:+.2f}%"
     return (
         f"{EXIT_RULE_LABELS.get(rule, rule)} "
         f"[検証:勝率{entry['win_rate_pct']}%・平均{entry['avg_return_pct']:+.2f}%・"
-        f"PF{entry['profit_factor']}・平均保有{entry['avg_days_held']}営業日]"
+        f"PF{entry['profit_factor']}・平均保有{entry['avg_days_held']}営業日{net_part}]"
     )
