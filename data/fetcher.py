@@ -30,6 +30,8 @@ def fetch_stock_data(ticker_symbol: str, period: str = "2y", interval: str = "1d
         if mtime.date() == datetime.now().date():
             try:
                 df = pd.read_parquet(cache_file)
+                if "Close" in df.columns:
+                    df = df[df["Close"].notna()]
                 if not df.empty:
                     return df
             except Exception:
@@ -40,7 +42,14 @@ def fetch_stock_data(ticker_symbol: str, period: str = "2y", interval: str = "1d
         df = ticker.history(period=period, interval=interval)
         if df.empty:
             return pd.DataFrame()
-            
+
+        # 当日分の未確定足はCloseがNaNになることがあるため除外する
+        # (最新株価・RSI・移動平均クロス判定などが狂う原因になっていた)
+        if "Close" in df.columns:
+            df = df[df["Close"].notna()]
+        if df.empty:
+            return pd.DataFrame()
+
         # インデックスの整頓 (タイムゾーン解除など)
         if isinstance(df.index, pd.DatetimeIndex):
             df.index = df.index.tz_localize(None)

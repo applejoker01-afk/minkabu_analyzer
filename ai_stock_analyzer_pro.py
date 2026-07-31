@@ -6,6 +6,8 @@ from datetime import datetime
 import subprocess
 
 from core.ai_analyzer import MultiAIAnalyzer
+from core.technical_signals import analyze_stock_signals, format_signals_digest
+from data.fetcher import fetch_stock_data
 
 st.set_page_config(page_title="AI Stock Analyzer Pro", layout="wide", initial_sidebar_state="expanded")
 load_dotenv()
@@ -60,13 +62,18 @@ elif ai_model_choice == "自動検出・最新推奨 (Auto)":
     final_selected_model = "gemini-2.0-flash"
 
 # ==================== DATA LOADING ====================
+REPORT_FILE = "minkabu_analysis_report.xlsx"
+
 @st.cache_data
-def load_data():
-    if os.path.exists("minkabu_analysis_report.xlsx"):
-        return pd.read_excel("minkabu_analysis_report.xlsx")
+def load_data(_cache_key):
+    # _cache_key(ファイル更新時刻)が変わるとキャッシュが自動的に破棄され、
+    # generate_report.py 実行後の最新データが反映されるようになる。
+    if os.path.exists(REPORT_FILE):
+        return pd.read_excel(REPORT_FILE)
     return pd.DataFrame()
 
-df = load_data()
+report_mtime = os.path.getmtime(REPORT_FILE) if os.path.exists(REPORT_FILE) else None
+df = load_data(report_mtime)
 
 if df.empty:
     st.warning("⚠️ データファイル `minkabu_analysis_report.xlsx` が読み込めません。[Data Manager] タブからデータ更新を行ってください。")
@@ -92,21 +99,41 @@ with tab1:
             with col_c:
                 st.metric("Avg PBR", f"{df.get('PBR(倍)', pd.Series([0])).mean():.2f}")
             
-            st.dataframe(df[["銘柄コード", "銘柄名", "現在値(円)", "ROE(%)", "PBR(倍)"]].head(10), use_container_width=True)
+            st.dataframe(df[["銘柄コード", "銘柄名", "現在値(円)", "PER(倍)", "ROE(%)", "PBR(倍)"]].head(10), use_container_width=True)
     
     with col2:
         st.subheader("Update Data")
-        st.info("Fetch latest data from minkabu & Yahoo Finance")
-        
-        if st.button("🔄 Update 100 Stocks", type="primary", use_container_width=True):
-            with st.spinner("Fetching... (5-10 min)"):
+        st.info("Fetch latest data from Yahoo Finance Japan / yfinance")
+
+        market_options = {
+            "日本株: JPXプライム市場（約1,560銘柄）": "jp_prime",
+            "日本株: JPXスタンダード市場（約1,560銘柄）": "jp_standard",
+            "日本株: JPXグロース市場（約590銘柄）": "jp_growth",
+            "日本株: JPX全上場銘柄（約4,400銘柄）": "jp_all",
+            "米国株: S&P500（500銘柄）": "sp500",
+        }
+        market_label = st.selectbox("対象ユニバース", list(market_options.keys()), index=0)
+        market_key = market_options[market_label]
+
+        update_limit = st.slider(
+            "スキャン件数上限", min_value=20, max_value=5000, value=100, step=20,
+            help="件数が多いほど時間がかかります(1銘柄あたり数秒)。全銘柄対応にするには件数を大きくしてください。"
+        )
+
+        if st.button(f"🔄 {update_limit}銘柄を更新", type="primary", use_container_width=True):
+            with st.spinner(f"{update_limit}銘柄を取得中... (件数に応じて数分〜数時間かかる場合があります)"):
                 try:
-                    result = subprocess.run(["python", "generate_report.py"], capture_output=True, text=True, timeout=900)
+                    result = subprocess.run(
+                        ["python", "generate_report.py", "--market", market_key, "--limit", str(update_limit)],
+                        capture_output=True, text=True, timeout=6 * 3600
+                    )
                     if result.returncode == 0:
                         st.success("✅ Updated successfully!")
+                        st.cache_data.clear()
                         st.balloons()
                     else:
                         st.error("❌ Update failed")
+                        st.code(result.stderr[-2000:] if result.stderr else "(no stderr)")
                 except Exception as e:
                     st.error(f"Error: {e}")
 
@@ -122,23 +149,47 @@ with tab2:
         stock = df[df["銘柄名"] == selected_name].iloc[0]
         code = str(stock["銘柄コード"])
         
-        col1, col2, col3, col4 = st.columns(4)
+        col1, col2, col3, col4, col5 = st.columns(5)
         with col1:
             st.metric("Code", code)
         with col2:
             st.metric("Price", f"¥{stock.get('現在値(円)', 0):,.0f}")
         with col3:
-            st.metric("ROE", f"{stock.get('ROE(%)', 0)}%")
+            st.metric("PER", f"{stock.get('PER(倍)', 'N/A')}")
         with col4:
+            st.metric("ROE", f"{stock.get('ROE(%)', 0)}%")
+        with col5:
             st.metric("PBR", f"{stock.get('PBR(倍)', 0)}")
-        
+
+        # ライブ株価からMACD/移動平均クロス・RSIを計算
+        with st.spinner("テクニカルシグナルを計算中..."):
+            price_df = fetch_stock_data(code, period="1y")
+            signals = analyze_stock_signals(price_df) if not price_df.empty else {"error": "株価データを取得できませんでした"}
+
+        st.markdown("#### 🔀 移動平均・MACD クロス判定")
+        if signals.get("error"):
+            st.warning(signals["error"])
+        else:
+            st.info(f"**総合トレンド判定**: {signals['overall_trend_judge']}")
+            sig_col1, sig_col2, sig_col3, sig_col4 = st.columns(4)
+            sig_col1.metric("RSI(14)", signals['rsi'], signals['rsi_status'])
+            sig_col2.metric("移動平均 5/25日", signals['ma5_25_cross'])
+            sig_col3.metric("移動平均 25/75日", signals['ma25_75_cross'])
+            sig_col4.metric("MACDクロス", signals['macd_cross'])
+
         if st.button("🚀 Analyze with Selected AI Model", type="primary", use_container_width=True):
             analyzer = MultiAIAnalyzer(gemini_api_key=gemini_key_input)
             metrics_pack = {
                 'Close': stock.get('現在値(円)', 'N/A'),
-                'RSI': 'N/A',
+                'RSI': signals.get('rsi', 'N/A'),
+                'RSI_Status': signals.get('rsi_status', 'N/A'),
                 'ROE': stock.get('ROE(%)', 'N/A'),
-                'PBR': stock.get('PBR(倍)', 'N/A')
+                'PBR': stock.get('PBR(倍)', 'N/A'),
+                'PER': stock.get('PER(倍)', 'N/A'),
+                'MA5_25_Cross': signals.get('ma5_25_cross', 'N/A'),
+                'MA25_75_Cross': signals.get('ma25_75_cross', 'N/A'),
+                'MACD_Cross': signals.get('macd_cross', 'N/A'),
+                'Trend_Judge': signals.get('overall_trend_judge', 'N/A'),
             }
             with st.spinner(f"Analyzing with {final_selected_model}..."):
                 report = analyzer.generate_analysis(
@@ -147,7 +198,7 @@ with tab2:
                     metrics=metrics_pack,
                     model_choice=final_selected_model
                 )
-            
+
             st.markdown("### Analysis Result")
             st.markdown(report)
 
@@ -203,22 +254,71 @@ with tab3:
 # ==================== TAB 4: Stock List ====================
 with tab4:
     st.header("All Stocks")
-    
+
     if not df.empty:
-        search = st.text_input("Search stock name or code")
-        
+        # --- 検索・絞り込みバー（全銘柄から素早く見つけるためのレイアウト） ---
+        search_col, signal_col, sort_col = st.columns([2, 2, 1])
+
+        with search_col:
+            search = st.text_input("🔍 銘柄名 または コードで検索", placeholder="例: トヨタ / 7203")
+
+        with signal_col:
+            signal_choices = sorted(df["【極致的シグナル】"].dropna().unique().tolist()) if "【極致的シグナル】" in df.columns else []
+            selected_signals = st.multiselect("シグナルで絞り込み", signal_choices, placeholder="すべて表示")
+
+        with sort_col:
+            sort_key = st.selectbox("並び替え", ["銘柄コード", "ROE(%)", "PBR(倍)", "現在値(円)"], index=0)
+
+        range_col1, range_col2 = st.columns(2)
+        with range_col1:
+            if "ROE(%)" in df.columns and df["ROE(%)"].notna().any():
+                roe_min = st.slider("ROE(%) 下限", float(df["ROE(%)"].min(skipna=True) or 0), float(df["ROE(%)"].max(skipna=True) or 0), float(df["ROE(%)"].min(skipna=True) or 0))
+            else:
+                roe_min = None
+        with range_col2:
+            if "PBR(倍)" in df.columns and df["PBR(倍)"].notna().any():
+                pbr_max = st.slider("PBR(倍) 上限", float(df["PBR(倍)"].min(skipna=True) or 0), float(df["PBR(倍)"].max(skipna=True) or 0), float(df["PBR(倍)"].max(skipna=True) or 0))
+            else:
+                pbr_max = None
+
+        # --- 絞り込み適用 ---
+        display_df = df
         if search:
-            display_df = df[df["銘柄名"].str.contains(search) | df["銘柄コード"].astype(str).str.contains(search)]
-        else:
-            display_df = df
-        
+            display_df = display_df[
+                display_df["銘柄名"].astype(str).str.contains(search, case=False, na=False)
+                | display_df["銘柄コード"].astype(str).str.contains(search, case=False, na=False)
+            ]
+        if selected_signals:
+            display_df = display_df[display_df["【極致的シグナル】"].isin(selected_signals)]
+        if roe_min is not None:
+            display_df = display_df[display_df["ROE(%)"].fillna(-999) >= roe_min]
+        if pbr_max is not None:
+            display_df = display_df[display_df["PBR(倍)"].fillna(999) <= pbr_max]
+
+        display_df = display_df.sort_values(sort_key, na_position="last")
+
+        # --- 件数サマリー（全銘柄中どれだけヒットしたか一目でわかるように） ---
+        m1, m2, m3 = st.columns(3)
+        m1.metric("全銘柄数", len(df))
+        m2.metric("絞り込み後", len(display_df))
+        m3.metric("平均ROE(絞り込み後)", f"{display_df['ROE(%)'].mean():.2f}%" if "ROE(%)" in display_df.columns and display_df['ROE(%)'].notna().any() else "N/A")
+
         st.dataframe(
             display_df[["銘柄コード", "銘柄名", "現在値(円)", "ROE(%)", "PBR(倍)", "【極致的シグナル】"]],
             use_container_width=True,
-            height=600
+            height=700,
+            column_config={
+                "銘柄コード": st.column_config.TextColumn(width="small"),
+                "銘柄名": st.column_config.TextColumn(width="medium"),
+                "現在値(円)": st.column_config.NumberColumn(format="¥%.0f"),
+                "ROE(%)": st.column_config.NumberColumn(format="%.2f%%"),
+                "PBR(倍)": st.column_config.NumberColumn(format="%.2f倍"),
+            },
         )
-        
-        st.caption(f"Showing {len(display_df)} stocks")
+
+        st.caption(f"Showing {len(display_df)} / {len(df)} stocks")
+    else:
+        st.warning("データが読み込まれていません。[Data Manager] タブでユニバースを選択して更新してください。")
 
 st.markdown("---")
 st.caption("AI Stock Analyzer Pro v3.0 - Powered by Gemini / Multi-AI & Streamlit")

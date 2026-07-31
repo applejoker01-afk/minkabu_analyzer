@@ -127,3 +127,44 @@ def get_universe(universe_key: str, limit: Optional[int] = None) -> List[Tuple[s
     if universe_key == "sp500":
         return get_sp500_tickers(limit=limit)
     raise ValueError(f"未知のuniverse_key: {universe_key}")
+
+
+def resolve_stock_name(ticker_input: str) -> str:
+    """
+    ユーザーが入力した銘柄コード/ティッカーから会社名を解決する。
+    画面に「何の銘柄を見ているか」を表示するために使う。
+
+    1. 日本株(4桁コード or "XXXX.T"): JPX全上場銘柄一覧から検索
+    2. それ以外(米国株ティッカー等): S&P500一覧から検索、なければyfinanceに問い合わせ
+    3. どれも見つからなければコードをそのまま返す
+    """
+    raw = ticker_input.strip()
+    code_part = raw[:-2] if raw.upper().endswith(".T") else raw
+
+    if code_part.isdigit() and len(code_part) == 4:
+        try:
+            df = fetch_jpx_listing()
+            match = df[df["code"] == code_part]
+            if not match.empty:
+                return str(match.iloc[0]["name"])
+        except Exception:
+            pass
+
+    try:
+        sp500 = get_sp500_tickers()
+        for code, name in sp500:
+            if code.upper() == raw.upper():
+                return name
+    except Exception:
+        pass
+
+    try:
+        import yfinance as yf
+        info = yf.Ticker(raw).info
+        name = info.get("longName") or info.get("shortName")
+        if name:
+            return name
+    except Exception:
+        pass
+
+    return raw

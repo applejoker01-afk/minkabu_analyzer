@@ -16,7 +16,8 @@ from core.backtest import RSIBacktester
 from core.ai_analyzer import MultiAIAnalyzer
 from core.vault_reader import build_vault_digest, get_vault_path
 from core.supply_demand import get_market_conditions, format_conditions_digest
-from core.universe import get_universe
+from core.universe import get_universe, resolve_stock_name
+from core.technical_signals import analyze_stock_signals, format_signals_digest
 
 # ページ基本設定
 st.set_page_config(
@@ -156,6 +157,14 @@ if df.empty:
     st.error(f"銘柄コード `{ticker_input}` のデータを取得できませんでした。コードを確認してください。")
     st.stop()
 
+# 銘柄名の解決（コードだけだと何の銘柄か分からないため、常に画面上部に表示する）
+@st.cache_data(ttl=3600)
+def _cached_resolve_stock_name(ticker: str) -> str:
+    return resolve_stock_name(ticker)
+
+stock_name = _cached_resolve_stock_name(ticker_input)
+st.markdown(f"## 📌 {stock_name}（{ticker_input}）")
+
 # RSI指標計算
 data = add_full_rsi_metrics(df, period=rsi_period, method=method_key)
 
@@ -190,6 +199,22 @@ with tab1:
         bear_div_count = data['Bearish_Divergence'].sum()
         st.metric("弱気ダイバージェンス検出", f"{bear_div_count} 回", "天井転換サイン")
 
+    # 移動平均(5/25/75日)・MACDのゴールデンクロス/デッドクロス判定
+    stock_signals = analyze_stock_signals(data, rsi_series=data['RSI'])
+
+    st.markdown("### 🔀 移動平均・MACD クロス判定")
+    if stock_signals.get("error"):
+        st.warning(stock_signals["error"])
+    else:
+        st.info(f"**総合トレンド判定**: {stock_signals['overall_trend_judge']}")
+        cross_col1, cross_col2, cross_col3 = st.columns(3)
+        with cross_col1:
+            st.metric("移動平均 5日/25日", stock_signals['ma5_25_cross'])
+        with cross_col2:
+            st.metric("移動平均 25日/75日", stock_signals['ma25_75_cross'])
+        with cross_col3:
+            st.metric("MACDクロス", stock_signals['macd_cross'])
+
     st.markdown("### 📊 インタラクティブ・テクニカルチャート")
     
     fig = make_subplots(
@@ -197,7 +222,7 @@ with tab1:
         shared_xaxes=True,
         vertical_spacing=0.08,
         row_heights=[0.65, 0.35],
-        subplot_titles=(f"{ticker_input} 株価 & ダイバージェンス検出", "RSI / Signal / ボリンジャーバンド")
+        subplot_titles=(f"{stock_name}（{ticker_input}） 株価 & ダイバージェンス検出", "RSI / Signal / ボリンジャーバンド")
     )
     
     fig.add_trace(
@@ -292,7 +317,11 @@ with tab2:
         'RSI_Status': rsi_status,
         'Divergence_Status': div_str,
         'ROE': 10.2, # 代表値/取得データ
-        'PBR': 1.15
+        'PBR': 1.15,
+        'MA5_25_Cross': stock_signals.get('ma5_25_cross', 'N/A'),
+        'MA25_75_Cross': stock_signals.get('ma25_75_cross', 'N/A'),
+        'MACD_Cross': stock_signals.get('macd_cross', 'N/A'),
+        'Trend_Judge': stock_signals.get('overall_trend_judge', 'N/A'),
     }
 
     if st.button("🚀 AI銘柄分析レポートを生成", type="primary"):
@@ -300,7 +329,7 @@ with tab2:
 
         with st.spinner(f"{final_selected_model} で思考中..."):
             report = ai_analyzer.generate_analysis(
-                stock_name=ticker_input,
+                stock_name=stock_name,
                 code=ticker_input,
                 metrics=metrics_pack,
                 model_choice=final_selected_model,

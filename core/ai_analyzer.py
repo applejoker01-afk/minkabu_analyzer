@@ -100,6 +100,11 @@ class MultiAIAnalyzer:
 - ダイバージェンス: {metrics.get('Divergence_Status', 'なし')}
 - ROE: {metrics.get('ROE', 'N/A')}%
 - PBR: {metrics.get('PBR', 'N/A')}倍
+- PER: {metrics.get('PER', 'N/A')}倍
+- 移動平均 5日/25日クロス: {metrics.get('MA5_25_Cross', 'N/A')}
+- 移動平均 25日/75日クロス: {metrics.get('MA25_75_Cross', 'N/A')}
+- MACDクロス: {metrics.get('MACD_Cross', 'N/A')}
+- テクニカル総合判定: {metrics.get('Trend_Judge', 'N/A')}
 {context_block}
 【出力フォーマット（各項目は断定を避け、根拠と反証を分離すること）】
 1. 📊 総合評価サマリー（買い/様子見/売りの判定と結論）
@@ -186,8 +191,21 @@ class MultiAIAnalyzer:
         
         if roe and roe > 8: score += 1
         if pbr and pbr < 1.5: score += 1
-        
+
+        macd_cross = metrics.get('MACD_Cross', '')
+        if "ゴールデンクロス直近発生" in macd_cross: score += 1
+        elif "デッドクロス直近発生" in macd_cross: score -= 1
+
         judge = "🟢 強気買いシグナル" if score >= 3 else ("🟡 中立・様子見" if score >= 0 else "🔴 売り検討・高値警戒")
+
+        trend_block = ""
+        if metrics.get('Trend_Judge'):
+            trend_block = (
+                f"\n- **移動平均/MACDクロス判定**: {metrics.get('Trend_Judge')}"
+                f"\n  (5日/25日: {metrics.get('MA5_25_Cross', 'N/A')}, "
+                f"25日/75日: {metrics.get('MA25_75_Cross', 'N/A')}, "
+                f"MACD: {metrics.get('MACD_Cross', 'N/A')})\n"
+            )
 
         market_block = f"\n- **市場地合い（Sho式7条件・自動取得分）**:\n{market_digest}\n" if market_digest else ""
 
@@ -199,7 +217,7 @@ class MultiAIAnalyzer:
 - **ダイバージェンス**: {div}
 - **テクニカル考察**:
   RSI水準と逆行現象の有無からテクニカルバランスを計測。{"強気ダイバージェンスが検出されており、トレンドの底打ち転換が期待されます。" if div == '強気ダイバージェンス' else "急激な過熱感や歪みは見られず、節目での反発を確認したい局面です。"}
-{market_block}
+{trend_block}{market_block}
 - **反証・リスク要因**: このスコアはRSI・ROE・PBRのみに基づく単純化した機械判定であり、需給悪化や単一情報源への依存など定性要因は含まれていません。
 - **リスク管理**:
   ATRまたは直近安値ラインを割る場合を想定し、適切な損切り幅（2〜3%）を設定してエントリーを検討してください。
