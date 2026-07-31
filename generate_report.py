@@ -147,8 +147,6 @@ except Exception as e:
 
 import random
 
-results = []
-
 # ユーザーエージェントを偽装してYahooからのブロックを防ぐ
 # 毎回requests.get()で新規接続するとcookie無しのアクセスが連続し「いかにもボット」な
 # パターンになりやすいため、Sessionで接続とcookieを使い回して実ブラウザのアクセスに近づける。
@@ -189,6 +187,38 @@ consecutive_failures = 0  # ブロック検知用の連続失敗カウンタ
 CIRCUIT_BREAKER_THRESHOLD = 6   # これだけ連続失敗したら「ブロックされた」とみなす
 CIRCUIT_BREAKER_COOLDOWN = 180  # クールダウン秒数(1銘柄ごとに待つより、まとめて長く待つ方が効率的)
 
+# --- 途中経過チェックポイント ---
+# 全銘柄(特にjp_all=約4,400件)を一括実行すると数時間かかり、Ctrl+Cや強制終了で
+# 中断すると最終出力(xlsx)は完了時にしか書かれないため、それまでの結果が全て失われていた
+# (2026-07実績: 手動停止時に460銘柄分のデータが消失)。
+# これを防ぐため、CHECKPOINT_INTERVAL銘柄ごとに現在までの結果をCSVへ保存する。
+# 同日中に同じ--marketで再実行すると、このチェックポイントを自動的に読み込んで
+# 処理済み銘柄をスキップし、続きから再開する。チェックポイント自体もフルレポートと
+# 同じ列を持つCSVなので、完走を待たずに開いて中間結果を確認することもできる。
+CHECKPOINT_INTERVAL = 10
+CHECKPOINT_PATH = os.path.join(YAHOO_CACHE_DIR, f"checkpoint_{args.market}_{datetime.date.today().isoformat()}.csv")
+
+results = []
+done_codes = set()
+if os.path.exists(CHECKPOINT_PATH):
+    try:
+        checkpoint_df = pd.read_csv(CHECKPOINT_PATH, dtype={'銘柄コード': str})
+        results = checkpoint_df.to_dict('records')
+        done_codes = set(checkpoint_df['銘柄コード'].astype(str))
+        print(f"[RESUME] 本日分のチェックポイントを検出しました({len(done_codes)}銘柄分)。続きから再開します。", flush=True)
+    except Exception as e:
+        print(f"[WARN] チェックポイントの読み込みに失敗したため最初から実行します({e})", flush=True)
+        results = []
+        done_codes = set()
+
+
+def _save_checkpoint():
+    try:
+        os.makedirs(YAHOO_CACHE_DIR, exist_ok=True)
+        pd.DataFrame(results).to_csv(CHECKPOINT_PATH, index=False, encoding='utf-8-sig')
+    except Exception as e:
+        print(f"[WARN] チェックポイント保存に失敗しました({e})", flush=True)
+
 
 def safe_float(val):
     try:
@@ -199,6 +229,11 @@ def safe_float(val):
 count = 0
 for code, name in stocks_data:
     count += 1
+
+    if code in done_codes:
+        print(f"[{count}/{len(stocks_data)}] {code} {name} ... チェックポイント済みのためスキップ", flush=True)
+        continue
+
     price = None
 
     print(f"[{count}/{len(stocks_data)}] 解析中: {code} {name}", end="  ...  ", flush=True)
@@ -512,11 +547,16 @@ for code, name in stocks_data:
     row['星評価'] = composite['stars']
     row['スコア内訳'] = "; ".join(composite['breakdown']) if composite['breakdown'] else "なし"
     results.append(row)
+    if len(results) % CHECKPOINT_INTERVAL == 0:
+        _save_checkpoint()
 
     print("OK")
-    
+
     # サーバー負荷とBOT検知（500エラー）を避けるためのランダムな待機時間 (1.5〜3秒)
     time.sleep(random.uniform(1.5, 3.0))
+
+# 全銘柄処理完了時点の最終状態も保存しておく(次回同日再実行時に全件スキップ判定できるように)
+_save_checkpoint()
 
 df = pd.DataFrame(results)
 
