@@ -84,6 +84,29 @@ if st.sidebar.button("🔄 利用可能な最新Geminiモデルを取得"):
     else:
         st.sidebar.warning("⚠️ APIからモデル一覧を取得できませんでした（APIキーを確認してください）")
 
+# LM Studio(ローカルLLM)設定
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 🖥️ LM Studio連携（ローカルLLM・API不要）")
+lmstudio_base_url_input = st.sidebar.text_input(
+    "LM Studio Base URL",
+    value=os.environ.get("LMSTUDIO_BASE_URL") or "http://localhost:1234/v1",
+    help="LM StudioアプリのDeveloperタブで「Start Server」を実行した際に表示されるURL"
+)
+
+if "lmstudio_models_list" not in st.session_state:
+    st.session_state["lmstudio_models_list"] = []
+
+if st.sidebar.button("🔄 LM Studioの読み込み済みモデルを取得"):
+    temp_lmstudio_analyzer = MultiAIAnalyzer(lmstudio_base_url=lmstudio_base_url_input)
+    fetched_lmstudio_models = temp_lmstudio_analyzer.fetch_available_lmstudio_models()
+    if fetched_lmstudio_models:
+        st.session_state["lmstudio_models_list"] = fetched_lmstudio_models
+        st.sidebar.success(f"✅ {len(fetched_lmstudio_models)} 個のモデルを検出しました")
+    else:
+        st.sidebar.warning("⚠️ LM Studioのサーバーに接続できませんでした（アプリが起動しモデルがロードされているか確認してください）")
+
+lmstudio_options = [f"🖥️ LM Studio: {m}" for m in st.session_state["lmstudio_models_list"]]
+
 # セレクトボックスオプション構築
 default_options = [
     "自動検出・最新推奨 (Auto)",
@@ -94,10 +117,10 @@ default_options = [
     "✏️ カスタムモデルIDを直接入力",
     "ルールベース (API不要)",
     "Claude Sonnet (要Key)"
-]
+] + lmstudio_options
 
 if st.session_state["gemini_models_list"]:
-    model_options = st.session_state["gemini_models_list"] + ["✏️ カスタムモデルIDを直接入力", "ルールベース (API不要)"]
+    model_options = st.session_state["gemini_models_list"] + lmstudio_options + ["✏️ カスタムモデルIDを直接入力", "ルールベース (API不要)"]
 else:
     model_options = default_options
 
@@ -325,7 +348,10 @@ with tab2:
     }
 
     if st.button("🚀 AI銘柄分析レポートを生成", type="primary"):
-        ai_analyzer = MultiAIAnalyzer(gemini_api_key=gemini_key_input if gemini_key_input else None)
+        ai_analyzer = MultiAIAnalyzer(
+            gemini_api_key=gemini_key_input if gemini_key_input else None,
+            lmstudio_base_url=lmstudio_base_url_input,
+        )
 
         with st.spinner(f"{final_selected_model} で思考中..."):
             report = ai_analyzer.generate_analysis(

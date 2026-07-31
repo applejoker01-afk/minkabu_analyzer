@@ -1,5 +1,6 @@
 import os
 import pandas as pd
+import requests
 from typing import Dict, Any, Optional, List
 from dotenv import load_dotenv
 
@@ -30,9 +31,20 @@ except ImportError:
     CLAUDE_AVAILABLE = False
 
 class MultiAIAnalyzer:
-    def __init__(self, gemini_api_key: Optional[str] = None, anthropic_api_key: Optional[str] = None):
+    def __init__(
+        self,
+        gemini_api_key: Optional[str] = None,
+        anthropic_api_key: Optional[str] = None,
+        lmstudio_base_url: Optional[str] = None,
+    ):
         self.gemini_api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self.anthropic_api_key = anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")
+        # LM StudioのDeveloperタブで「Start Server」した際のデフォルトURL。
+        # LM StudioはOpenAI互換のREST API(/v1/models, /v1/chat/completions)を提供するため、
+        # openaiクライアントを使わずrequestsで直接叩く(依存を増やさないため)。
+        self.lmstudio_base_url = (
+            lmstudio_base_url or os.environ.get("LMSTUDIO_BASE_URL") or "http://localhost:1234/v1"
+        ).rstrip("/")
 
     def fetch_available_gemini_models(self) -> List[str]:
         """
@@ -62,6 +74,22 @@ class MultiAIAnalyzer:
             print(f"Failed to fetch live Gemini models: {e}")
             
         return sorted(list(set(models)), reverse=True)
+
+    def fetch_available_lmstudio_models(self) -> List[str]:
+        """
+        LM Studioのローカルサーバー(OpenAI互換API)に問い合わせて、
+        現在読み込まれているモデルのID一覧を取得する。
+        事前にLM Studioアプリの「Developer」タブでローカルサーバーを起動し、
+        モデルをロードしておく必要がある。サーバー未起動時は空リストを返す。
+        """
+        try:
+            resp = requests.get(f"{self.lmstudio_base_url}/models", timeout=3)
+            resp.raise_for_status()
+            data = resp.json()
+            return [m["id"] for m in data.get("data", [])]
+        except Exception as e:
+            print(f"Failed to fetch LM Studio models: {e}")
+            return []
 
     def generate_analysis(
         self,
@@ -120,6 +148,11 @@ class MultiAIAnalyzer:
         if "ルールベース" in model_choice or "rule" in model_choice.lower():
             return self._rule_based_fallback(stock_name, code, metrics, market_digest)
 
+        # LM Studio(ローカルLLM)指定の場合
+        if "lm studio" in model_choice.lower() or "lmstudio" in model_choice.lower():
+            lmstudio_model_name = model_choice.split(":", 1)[-1].strip() if ":" in model_choice else model_choice
+            return self._lmstudio_analysis(prompt, lmstudio_model_name, stock_name, code, metrics, market_digest)
+
         # Claude 指定の場合
         if "claude" in model_choice.lower():
             if not CLAUDE_AVAILABLE or not self.anthropic_api_key:
@@ -172,6 +205,47 @@ class MultiAIAnalyzer:
                     except Exception:
                         continue
             return f"⚠️ **Gemini API エラー (モデルID: `{gemini_model_name}`)**: {e}\n\n" + self._rule_based_fallback(stock_name, code, metrics, market_digest)
+
+    def _lmstudio_analysis(
+        self,
+        prompt: str,
+        model_name: str,
+        stock_name: str,
+        code: str,
+        metrics: Dict[str, Any],
+        market_digest: Optional[str] = None,
+    ) -> str:
+        """
+        LM Studioのローカルサーバー(OpenAI互換 /chat/completions)にプロンプトを投げる。
+        APIキー・課金・ネット接続が一切不要な代わりに、事前にLM Studioでモデルを
+        ロードしてサーバーを起動しておく必要がある。
+        """
+        try:
+            resp = requests.post(
+                f"{self.lmstudio_base_url}/chat/completions",
+                json={
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.3,
+                    "max_tokens": 800,
+                },
+                timeout=180,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data["choices"][0]["message"]["content"]
+        except requests.exceptions.ConnectionError:
+            return (
+                f"⚠️ **LM Studioのローカルサーバーに接続できません** (`{self.lmstudio_base_url}`)\n\n"
+                "LM Studioアプリを起動し、Developerタブで「Start Server」を実行してモデルを"
+                "ロードしてから再試行してください。\n\n"
+                + self._rule_based_fallback(stock_name, code, metrics, market_digest)
+            )
+        except Exception as e:
+            return (
+                f"⚠️ **LM Studio APIエラー** (モデル: `{model_name}`): {e}\n\n"
+                + self._rule_based_fallback(stock_name, code, metrics, market_digest)
+            )
 
     def _rule_based_fallback(self, stock_name: str, code: str, metrics: Dict[str, Any], market_digest: Optional[str] = None) -> str:
         rsi = metrics.get('RSI', 50)

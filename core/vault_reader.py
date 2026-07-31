@@ -10,13 +10,12 @@ Vaultは継続的に更新される前提のため、固定内容をハードコ
 import os
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import yaml
 
 DEFAULT_VAULT_PATH = r"G:\マイドライブ\obsidian\株取引\株取引"
 
-ANALYST_DIR_CANDIDATES = ["Sho'ｓ投資情報局", "Sho’ｓ投資情報局"]
 SYNTHESIS_DIR = "_統合分析"
 FRAMEWORK_NOTE = "日経平均下落の7条件.md"
 
@@ -27,12 +26,27 @@ def get_vault_path() -> str:
     return os.environ.get("OBSIDIAN_VAULT_PATH", DEFAULT_VAULT_PATH)
 
 
-def _find_existing_dir(base: str, candidates: List[str]) -> Optional[str]:
-    for name in candidates:
-        path = os.path.join(base, name)
-        if os.path.isdir(path):
-            return path
-    return None
+def _is_analyst_dir(name: str) -> bool:
+    """
+    Vault直下のフォルダのうち、情報源(アナリスト)フォルダとみなせるものを判定する。
+    CLAUDE.mdの規約により「1情報源(YouTubeチャンネル/レポート/個人)につき1フォルダ」の
+    命名なので、`_`や`.`で始まるメタ・インフラ用フォルダ(_統合分析, _テンプレート,
+    _ツール, .obsidian, .claude等)以外はすべて情報源フォルダとして扱う。
+    以前は"Sho'ｓ投資情報局"のみハードコードしていたが、田畑大学など新しい情報源
+    フォルダを追加しても自動的に拾えるよう一般化した。
+    """
+    return not (name.startswith("_") or name.startswith("."))
+
+
+def _list_analyst_dirs(vault: str) -> List[str]:
+    if not os.path.isdir(vault):
+        return []
+    dirs = []
+    for name in os.listdir(vault):
+        path = os.path.join(vault, name)
+        if os.path.isdir(path) and _is_analyst_dir(name):
+            dirs.append(path)
+    return sorted(dirs)
 
 
 def _parse_frontmatter(text: str) -> Dict[str, Any]:
@@ -103,26 +117,48 @@ def get_framework_note() -> str:
         return ""
 
 
-def collect_latest_notes(max_analyst_notes: int = 3, max_synthesis_notes: int = 2) -> Dict[str, List[Dict[str, Any]]]:
+def collect_latest_notes(
+    max_notes_per_source: int = 2,
+    max_analyst_notes_total: int = 6,
+    max_synthesis_notes: int = 2,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    Vault直下の各情報源フォルダ(Sho'ｓ投資情報局・田畑大学など、_/.で始まらない
+    フォルダすべて)から最新ノートを集める。フォルダ単位でmax_notes_per_source件、
+    全体でmax_analyst_notes_total件を上限に、更新日時の新しい順にまとめる。
+    """
     vault = get_vault_path()
     if not os.path.isdir(vault):
         return {"analyst": [], "synthesis": []}
 
-    analyst_dir = _find_existing_dir(vault, ANALYST_DIR_CANDIDATES)
     synthesis_dir = os.path.join(vault, SYNTHESIS_DIR)
-
-    analyst_notes = [_read_note(p) for p in _list_notes(analyst_dir, max_analyst_notes)] if analyst_dir else []
     synthesis_notes = [_read_note(p) for p in _list_notes(synthesis_dir, max_synthesis_notes)]
+
+    analyst_notes: List[Dict[str, Any]] = []
+    for analyst_dir in _list_analyst_dirs(vault):
+        source_name = os.path.basename(analyst_dir)
+        for p in _list_notes(analyst_dir, max_notes_per_source):
+            note = _read_note(p)
+            note["source_folder"] = source_name
+            analyst_notes.append(note)
+
+    analyst_notes.sort(key=lambda n: n.get("mtime", datetime.min), reverse=True)
+    analyst_notes = analyst_notes[:max_analyst_notes_total]
 
     return {"analyst": analyst_notes, "synthesis": synthesis_notes}
 
 
-def build_vault_digest(max_analyst_notes: int = 3, max_synthesis_notes: int = 2, max_chars_per_section: int = 400) -> str:
+def build_vault_digest(
+    max_notes_per_source: int = 2,
+    max_analyst_notes_total: int = 6,
+    max_synthesis_notes: int = 2,
+    max_chars_per_section: int = 400,
+) -> str:
     """
     AIプロンプトに直接埋め込める、Vault内の最新知見のダイジェストを構築する。
     情報源の主張はそのまま鵜呑みにせず「参考情報・検証材料」として明示する。
     """
-    notes = collect_latest_notes(max_analyst_notes, max_synthesis_notes)
+    notes = collect_latest_notes(max_notes_per_source, max_analyst_notes_total, max_synthesis_notes)
     if not notes["analyst"] and not notes["synthesis"]:
         return ""
 
@@ -151,7 +187,8 @@ def build_vault_digest(max_analyst_notes: int = 3, max_synthesis_notes: int = 2,
         for note in notes["analyst"]:
             fm = note.get("frontmatter", {})
             thesis = fm.get("thesis", "")
-            lines.append(f"### {note['title']} ({note['mtime']:%Y-%m-%d})")
+            source_folder = note.get("source_folder", "")
+            lines.append(f"### [{source_folder}] {note['title']} ({note['mtime']:%Y-%m-%d})")
             if thesis:
                 lines.append(f"- 主張: {thesis}")
             lines.append(f"- 検証状況: {fm.get('status', 'unverified')}")
